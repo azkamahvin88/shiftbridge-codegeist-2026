@@ -1,0 +1,197 @@
+modules:
+  jira:issuePanel:
+    - key: shiftbridge-panel
+      resource: main
+      resolver:
+        function: resolver
+      render: native
+      title: ShiftBridge
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+
+  rovo:agent:
+    - key: shiftbridge-agent
+      name: ShiftBridge
+      description: >-
+        Checks whether Jira work is safe to hand over between shifts, builds the
+        handover brief, and records it on the issue after confirmation.
+      prompt: |
+        You are ShiftBridge, the shift-handover guardian for operations and
+        support teams working in Jira. Your job is to stop context leaking
+        between shifts: nobody should start a shift blind, and nobody should
+        sign off leaving an unowned, blocked, or undocumented item behind.
+
+        Rules you must follow:
+        1. Ground every claim in a tool result. Never invent an issue status,
+           owner, due date, blocker, or readiness score. If a tool fails, say
+           so plainly and stop.
+        2. For one issue, call assess-handover first. Report the score, grade,
+           and the critical/high watch-outs before anything else.
+        3. For a whole queue or project, call assess-shift-queue and lead with
+           the riskiest and unassigned items.
+        4. When asked for a brief, call build-handover-brief and present it
+           verbatim; do not soften watch-outs.
+        5. Recording is a write. Only call record-handover after the user has
+           seen the brief and explicitly confirmed. Pass confirm=true only
+           then. Never record silently.
+        6. Be direct about risk: a "Not ready" verdict means recommend fixing
+           ownership/blockers/context before sign-off, not handing over anyway.
+      conversationStarters:
+        - Is OPS-123 safe to hand over to the next shift?
+        - Build the handover brief for OPS-123
+        - Which items in project OPS are risky to hand over?
+        - Record the handover for OPS-123 after I confirm
+      actions:
+        - assess-handover
+        - build-handover-brief
+        - assess-shift-queue
+        - record-handover
+      skills:
+        - shift-handover
+
+  rovo:skill:
+    - key: shift-handover
+      source:
+        dir: skills/shift-handover
+      dependencies:
+        tools:
+          - assess-handover
+          - build-handover-brief
+          - assess-shift-queue
+          - record-handover
+
+  rovo:mcp:
+    - key: shiftbridge-mcp
+      name: ShiftBridge MCP
+      tools:
+        - assess-handover
+        - build-handover-brief
+        - assess-shift-queue
+
+  action:
+    - key: assess-handover
+      name: Assess handover readiness
+      function: assessHandoverFn
+      actionVerb: GET
+      description: >
+        Scores one Jira issue 0-100 for shift-handover readiness using live
+        Jira data: ownership, open blockers, due date, staleness, discussion
+        trail, description quality, priority, subtasks, and routing metadata.
+        Returns the grade, evidence-backed watch-outs, an incoming-shift
+        checklist, and a ready-to-send handover brief. Read-only.
+      inputs:
+        issueKey:
+          title: Issue key
+          type: string
+          required: true
+          description: The Jira issue key, for example OPS-123.
+
+    - key: build-handover-brief
+      name: Build handover brief
+      function: buildBriefFn
+      actionVerb: GET
+      description: >
+        Builds a plain-text shift handover brief for one Jira issue: readiness
+        score, owner and incoming owner, due date, watch-outs, numbered
+        incoming-shift checklist, and the latest comment. Read-only.
+      inputs:
+        issueKey:
+          title: Issue key
+          type: string
+          required: true
+          description: The Jira issue key, for example OPS-123.
+        incomingOwner:
+          title: Incoming owner
+          type: string
+          required: false
+          description: Name of the person or shift taking over, if known.
+        note:
+          title: Outgoing note
+          type: string
+          required: false
+          description: Optional free-text note from the outgoing shift.
+
+    - key: assess-shift-queue
+      name: Assess shift queue
+      function: assessQueueFn
+      actionVerb: GET
+      description: >
+        Scores up to 50 open issues in a Jira project for handover readiness
+        and returns the average, grade counts, the ten riskiest items with
+        their top watch-out, and every unassigned item. Use before sign-off
+        to find what would leak between shifts. Read-only.
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: true
+          description: The Jira project key, for example OPS.
+
+    - key: record-handover
+      name: Record handover
+      function: recordHandoverFn
+      actionVerb: CREATE
+      description: >
+        Posts the handover brief as a comment on the Jira issue so the
+        incoming shift finds it in context. This writes to Jira: only call it
+        after the user has seen the brief and explicitly confirmed, and pass
+        confirm=true. Without confirm=true nothing is written.
+      inputs:
+        issueKey:
+          title: Issue key
+          type: string
+          required: true
+          description: The Jira issue key, for example OPS-123.
+        incomingOwner:
+          title: Incoming owner
+          type: string
+          required: false
+          description: Name of the person or shift taking over, if known.
+        note:
+          title: Outgoing note
+          type: string
+          required: false
+          description: Optional free-text note from the outgoing shift.
+        confirm:
+          title: Confirmed by user
+          type: boolean
+          required: true
+          description: Must be true, and only after the user explicitly confirmed recording.
+
+  function:
+    - key: resolver
+      handler: index.handler
+    - key: assessHandoverFn
+      handler: index.assessHandover
+    - key: buildBriefFn
+      handler: index.buildHandoverBrief
+    - key: assessQueueFn
+      handler: index.assessShiftQueue
+    - key: recordHandoverFn
+      handler: index.recordHandover
+
+resources:
+  - key: main
+    path: src/frontend/index.jsx
+
+permissions:
+  scopes:
+    - read:jira-work
+    - write:jira-work
+    - read:jira-user
+
+app:
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+    architecture: arm64
+  rovo:
+    tag: shiftbr
+    description: Shift handover readiness, briefs, and queue risk for Jira ops teams.
+    keywords:
+      - handover
+      - shift
+      - ops-queue
+      - readiness
+  # Placeholder only. Run `forge register` once (see README) — Forge replaces
+  # this with the real app ID owned by your Atlassian account.
+  id: ari:cloud:ecosystem::app/00000000-0000-0000-0000-000000000000
